@@ -21,6 +21,8 @@ import { ITranslator, nullTranslator } from '@jupyterlab/translation';
 
 import { listIcon, IScore, FilenameSearcher } from '@jupyterlab/ui-components';
 
+// The drive is created at activation, so the file browser can restore its path.
+// eslint-disable-next-line jupyter/prefer-lazy-imports
 import localforage from 'localforage';
 
 import { DRIVE_NAME, BrowserStorageDrive } from './drive';
@@ -36,6 +38,8 @@ const FILTERBOX_CLASS = 'jp-FileBrowser-filterBox';
  */
 const plugin: JupyterFrontEndPlugin<void> = {
   id: 'jupyterlab-browser-storage:plugin',
+  description:
+    'Adds a drive and a file browser to save files in the browser storage.',
   requires: [IFileBrowserFactory, ITranslator],
   optional: [ISettingRegistry, IToolbarWidgetRegistry],
   autoStart: true,

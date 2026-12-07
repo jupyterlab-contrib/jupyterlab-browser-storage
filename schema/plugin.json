@@ -42,7 +42,11 @@
           },
           "fileFormat": {
             "type": "string",
-            "enum": ["text", "json", "base64"],
+            "oneOf": [
+              { "const": "text", "title": "Text" },
+              { "const": "json", "title": "JSON" },
+              { "const": "base64", "title": "Base64" }
+            ],
             "description": "The file format: 'text', 'json', or 'base64'."
           }
         },
