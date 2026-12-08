@@ -10,6 +10,7 @@ import { Signal } from '@lumino/signaling';
 
 import type localforage from 'localforage';
 
+import { notFoundError, notUtf8Error } from './errors';
 import { FILE, MIME } from './file';
 
 type IModel = Contents.IModel;
@@ -28,11 +29,22 @@ const N_CHECKPOINTS = 5;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8');
+const strictDecoder = new TextDecoder('utf-8', { fatal: true });
 
-function decodeBase64ToText(content: string): string {
-  const binary = atob(content);
+/**
+ * Decode the base64 content of a model as UTF-8.
+ *
+ * Like Jupyter Server, reject binary data: a lossy decode would show garbled
+ * text, and saving it back would corrupt the file.
+ */
+function decodeBase64ToText(model: Contents.IModel): string {
+  const binary = atob(model.content as string);
   const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-  return decoder.decode(bytes);
+  try {
+    return strictDecoder.decode(bytes);
+  } catch {
+    throw notUtf8Error(model.path);
+  }
 }
 
 function encodeTextToBase64(content: string): string {
@@ -60,7 +72,7 @@ function convertToJSON(model: Contents.IModel): Contents.IModel {
     case 'base64': {
       return {
         ...model,
-        content: JSON.parse(decodeBase64ToText(model.content as string)),
+        content: JSON.parse(decodeBase64ToText(model)),
         format: 'json'
       };
     }
@@ -88,7 +100,7 @@ function convertToText(model: Contents.IModel): Contents.IModel {
     case 'base64': {
       return {
         ...model,
-        content: decodeBase64ToText(model.content as string),
+        content: decodeBase64ToText(model),
         format: 'text'
       };
     }
@@ -126,7 +138,13 @@ function convertToBase64(model: Contents.IModel): Contents.IModel {
   }
 }
 
+/**
+ * A drive to store files in the browser storage.
+ */
 export class BrowserStorageDrive implements Contents.IDrive {
+  /**
+   * Construct a new drive backed by localForage.
+   */
   constructor(options: BrowserStorageDrive.IOptions) {
     this._localforage = options.localforage;
     this._storageName = options.storageName || DEFAULT_STORAGE_NAME;
@@ -172,6 +190,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
     this._storage = this.createDefaultStorage();
     this._counters = this.createDefaultCounters();
     this._checkpoints = this.createDefaultCheckpoints();
+    this._implicitDirectories = null;
   }
 
   get serverSettings(): ServerConnection.ISettings {
@@ -192,7 +211,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
    */
   async get(path: string, options?: Contents.IFetchOptions): Promise<IModel> {
     // remove leading slash
-    path = decodeURIComponent(path.replace(/^\//, ''));
+    path = path.replace(/^\//, '');
 
     if (path === '') {
       return await this._getFolder(path);
@@ -203,7 +222,12 @@ export class BrowserStorageDrive implements Contents.IDrive {
     let model = item as IModel | null;
 
     if (!model) {
-      throw Error(`Could not find content with path ${path}`);
+      // A directory can have stored children and no entry of its own, when
+      // the files come from an older JupyterLite storage.
+      if (!(await this._isImplicitDirectory(path))) {
+        throw notFoundError(path);
+      }
+      model = Private.directoryModel(path);
     }
 
     if (options?.content) {
@@ -227,7 +251,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
     } else {
       return {
         ...model,
-        size: 0,
+        size: model.size ?? 0,
         format: options?.format ?? model.format,
         content: null
       };
@@ -235,27 +259,12 @@ export class BrowserStorageDrive implements Contents.IDrive {
 
     // for directories, find all files with the path as the prefix
     if (model.type === 'directory') {
-      const contentMap = new Map<string, IModel>();
-      await storage.iterate<IModel, void>((file, key) => {
-        // use an additional slash to not include the directory itself
-        if (key === `${path}/${file.name}`) {
-          contentMap.set(file.name, file);
-        }
-      });
-
-      const content = [...contentMap.values()];
-
       return {
-        name: PathExt.basename(path),
-        path,
+        ...Private.directoryModel(path),
         last_modified: model.last_modified,
         created: model.created,
-        format: 'json',
         mimetype: MIME.JSON,
-        content,
-        size: 0,
-        writable: true,
-        type: 'directory'
+        content: await this._getChildren(path)
       };
     }
     return model;
@@ -265,33 +274,29 @@ export class BrowserStorageDrive implements Contents.IDrive {
    * Get the download URL.
    */
   async getDownloadUrl(path: string): Promise<string> {
-    path = decodeURIComponent(path.replace(/^\//, ''));
+    path = path.replace(/^\//, '');
 
-    const localItem = (await this._storage.getItem(path)) as IModel | null;
-    if (localItem && localItem.content !== null) {
-      let blob: Blob;
-
-      if (localItem.format === 'base64') {
-        const binaryString = atob(localItem.content as string);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        blob = new Blob([bytes], { type: localItem.mimetype });
-      } else if (localItem.format === 'json') {
-        const content = JSON.stringify(localItem.content);
-        blob = new Blob([content], { type: localItem.mimetype });
-      } else {
-        blob = new Blob([localItem.content as string], {
-          type: localItem.mimetype
-        });
-      }
-
-      return URL.createObjectURL(blob);
+    const item = (await this._storage.getItem(path)) as IModel | null;
+    if (!item || item.type === 'directory') {
+      throw notFoundError(path);
     }
 
-    const baseUrl = this.serverSettings.baseUrl;
-    return URLExt.join(baseUrl, 'files', URLExt.encodeParts(path));
+    let blob: Blob;
+    if (item.format === 'base64') {
+      const binaryString = atob(item.content as string);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: item.mimetype });
+    } else if (item.format === 'json') {
+      const content = JSON.stringify(item.content);
+      blob = new Blob([content], { type: item.mimetype });
+    } else {
+      blob = new Blob([item.content as string], { type: item.mimetype });
+    }
+
+    return URL.createObjectURL(blob);
   }
 
   /**
@@ -305,6 +310,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
       this._counters.clear(),
       this._checkpoints.clear()
     ]);
+    this._implicitDirectories = null;
   }
 
   /**
@@ -412,20 +418,17 @@ export class BrowserStorageDrive implements Contents.IDrive {
   }
 
   /**
-   * Delete a file from browser storage.
-   *
-   * Has no effect on server-backed files, which will re-appear with their
-   * original timestamp.
+   * Delete a file or a directory and its content from browser storage.
    *
    * @param path - The path to the file.
    */
   async delete(path: string): Promise<void> {
-    path = decodeURIComponent(path);
     const slashed = `${path}/`;
     const toDelete = (await this._storage.keys()).filter(
       key => key === path || key.startsWith(slashed)
     );
     await Promise.all(toDelete.map(this.forgetPath, this));
+    await this._refreshImplicitDirectories();
     this._fileChanged.emit({
       type: 'delete',
       oldValue: { path },
@@ -442,11 +445,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
    * @returns A promise which resolves with the new file content model when the file is renamed.
    */
   async rename(oldPath: string, newPath: string): Promise<IModel> {
-    const path = decodeURIComponent(oldPath);
-    const file = await this.get(path, { content: true }).catch(() => null);
-    if (!file) {
-      throw Error(`Could not find file with path ${path}`);
-    }
+    const file = await this.get(oldPath, { content: true });
     await this._ensureParentDirectoryExists(newPath);
     const modified = new Date().toISOString();
     const name = PathExt.basename(newPath);
@@ -454,14 +453,16 @@ export class BrowserStorageDrive implements Contents.IDrive {
       ...file,
       name,
       path: newPath,
-      last_modified: modified
+      last_modified: modified,
+      // the children of a directory have entries of their own
+      content: file.type === 'directory' ? null : file.content
     };
     const storage = this._storage;
     await storage.setItem(newPath, newFile);
     // remove the old file
-    await storage.removeItem(path);
+    await storage.removeItem(oldPath);
     // remove the corresponding checkpoint
-    await this._checkpoints.removeItem(path);
+    await this._checkpoints.removeItem(oldPath);
     // if a directory, recurse through all children
     if (file.type === 'directory') {
       let child: IModel;
@@ -471,6 +472,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
           URLExt.join(newPath, child.name)
         );
       }
+      await this._refreshImplicitDirectories();
     }
 
     this._fileChanged.emit({
@@ -494,8 +496,11 @@ export class BrowserStorageDrive implements Contents.IDrive {
     path: string,
     options: Partial<Contents.IModel> = {}
   ): Promise<IModel> {
-    path = decodeURIComponent(path);
     await this._ensureParentDirectoryExists(path);
+
+    if (options.type === 'directory') {
+      return this._saveDirectory(path);
+    }
 
     // process the file if coming from an upload
     const name = options.name || PathExt.basename(path);
@@ -663,12 +668,8 @@ export class BrowserStorageDrive implements Contents.IDrive {
       name = `${base} (copy)${ext}`;
     }
     const toPath = `${toLocalDir}${name}`;
-    let item = await this.get(path, { content: true }).catch(() => null);
-    if (!item) {
-      throw Error(`Could not find file with path ${path}`);
-    }
-    item = {
-      ...item,
+    const item = {
+      ...(await this.get(path, { content: true })),
       name,
       path: toPath
     };
@@ -691,11 +692,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
    */
   async createCheckpoint(path: string): Promise<Contents.ICheckpointModel> {
     const checkpoints = this._checkpoints;
-    path = decodeURIComponent(path);
-    const item = await this.get(path, { content: true }).catch(() => null);
-    if (!item) {
-      throw Error(`Could not find file with path ${path}`);
-    }
+    const item = await this.get(path, { content: true });
     const copies = (
       ((await checkpoints.getItem(path)) as IModel[]) ?? []
     ).filter(Boolean);
@@ -731,10 +728,12 @@ export class BrowserStorageDrive implements Contents.IDrive {
    * @returns A promise which resolves when the checkpoint is restored.
    */
   async restoreCheckpoint(path: string, checkpointID: string): Promise<void> {
-    path = decodeURIComponent(path);
     const copies = ((await this._checkpoints.getItem(path)) || []) as IModel[];
     const id = parseInt(checkpointID, 10);
     const item = copies[id];
+    if (!item) {
+      throw notFoundError(`${path} (checkpoint ${checkpointID})`);
+    }
     await this._storage.setItem(path, item);
   }
 
@@ -747,7 +746,6 @@ export class BrowserStorageDrive implements Contents.IDrive {
    * @returns A promise which resolves when the checkpoint is deleted.
    */
   async deleteCheckpoint(path: string, checkpointID: string): Promise<void> {
-    path = decodeURIComponent(path);
     const copies = ((await this._checkpoints.getItem(path)) || []) as IModel[];
     const id = parseInt(checkpointID, 10);
     copies.splice(id, 1);
@@ -832,27 +830,92 @@ export class BrowserStorageDrive implements Contents.IDrive {
    * @returns A promise which resolves with a Map of contents, keyed by local file name
    */
   private async _getFolder(path: string): Promise<IModel> {
-    const content = new Map<string, IModel>();
-    const storage = this._storage;
-    await storage.iterate<IModel, void>((file, key) => {
-      if (key.includes('/')) {
-        return;
-      }
-      content.set(file.path, file);
-    });
-
     return {
-      name: '',
-      path,
-      last_modified: new Date(0).toISOString(),
-      created: new Date(0).toISOString(),
-      format: 'json',
+      ...Private.directoryModel(path),
       mimetype: MIME.JSON,
-      content: Array.from(content.values()),
-      size: 0,
-      writable: true,
-      type: 'directory'
+      content: await this._getChildren(path)
     };
+  }
+
+  /**
+   * List the models stored directly in a directory, without their content.
+   */
+  private async _getChildren(path: string): Promise<IModel[]> {
+    const prefix = path ? `${path}/` : '';
+    const storage = this._storage;
+    const keys = (await storage.keys()).filter(
+      key => key.startsWith(prefix) && !key.slice(prefix.length).includes('/')
+    );
+    const children = await Promise.all(
+      keys.map(key => storage.getItem<IModel>(key))
+    );
+    return children
+      .filter((child): child is IModel => !!child)
+      .map(child => ({ ...child, content: null }));
+  }
+
+  /**
+   * Whether a path is a directory with stored items and no entry of its own.
+   *
+   * Only an older JupyterLite storage has such directories, and the drive
+   * creates none, so the storage is searched once.
+   */
+  private async _isImplicitDirectory(path: string): Promise<boolean> {
+    if (!this._implicitDirectories) {
+      this._implicitDirectories = this._findImplicitDirectories();
+    }
+    return (await this._implicitDirectories).has(path);
+  }
+
+  /**
+   * Find the directories with stored items and no entry of their own.
+   */
+  private async _findImplicitDirectories(): Promise<Set<string>> {
+    const keys = new Set(await this._storage.keys());
+    const directories = new Set<string>();
+    for (const key of keys) {
+      let path = PathExt.dirname(key);
+      while (path) {
+        if (!keys.has(path)) {
+          directories.add(path);
+        }
+        path = PathExt.dirname(path);
+      }
+    }
+    return directories;
+  }
+
+  /**
+   * Search the storage again after a change to a directory without an entry.
+   */
+  private async _refreshImplicitDirectories(): Promise<void> {
+    if ((await this._implicitDirectories)?.size) {
+      this._implicitDirectories = null;
+    }
+  }
+
+  /**
+   * Create a directory, or return the existing one.
+   */
+  private async _saveDirectory(path: string): Promise<IModel> {
+    const existing = await this.get(path).catch(() => null);
+    if (existing && existing.type !== 'directory') {
+      throw Error(`Cannot create a directory, a file exists: ${path}`);
+    }
+    const now = new Date().toISOString();
+    const directory: IModel = {
+      ...Private.directoryModel(path),
+      last_modified: now,
+      created: now,
+      ...(await this._storage.getItem<IModel>(path))
+    };
+    await this._storage.setItem(path, directory);
+    this._fileChanged.emit({
+      type: 'save',
+      oldValue: null,
+      newValue: directory
+    });
+    return directory;
   }
 
   /**
@@ -928,6 +991,7 @@ export class BrowserStorageDrive implements Contents.IDrive {
   private _checkpoints: LocalForage;
   private _localforage: typeof localforage;
   private _serverSettings: ServerConnection.ISettings;
+  private _implicitDirectories: Promise<Set<string>> | null = null;
 }
 
 /**
@@ -948,7 +1012,7 @@ export namespace BrowserStorageDrive {
      */
     storageDrivers?: string[] | null;
     /**
-     * The server settings to use when generating fallback download URLs.
+     * The server settings of the drive.
      */
     serverSettings?: ServerConnection.ISettings;
   }
@@ -969,4 +1033,22 @@ namespace Private {
     nbformat: 4,
     cells: []
   };
+
+  /**
+   * The model of a directory, without its content.
+   */
+  export function directoryModel(path: string): IModel {
+    return {
+      name: PathExt.basename(path),
+      path,
+      last_modified: new Date(0).toISOString(),
+      created: new Date(0).toISOString(),
+      format: 'json',
+      mimetype: '',
+      content: null,
+      size: 0,
+      writable: true,
+      type: 'directory'
+    };
+  }
 }

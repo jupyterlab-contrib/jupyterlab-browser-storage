@@ -1,4 +1,4 @@
-import { IRenderMime } from '@jupyterlab/rendermime-interfaces';
+import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
 import { PageConfig } from '@jupyterlab/coreutils';
 
 import mime from 'mime';
@@ -154,13 +154,13 @@ export namespace FILE {
   > = JSON.parse(PageConfig.getOption('fileTypes') || '{}');
 
   /**
-   * All active file types. Starts with defaults merged with PageConfig types,
-   * and can be extended via user settings.
+   * All active file types, by decreasing priority: user settings, then
+   * PageConfig, then the defaults.
    */
-  let TYPES: Record<string, Partial<IRenderMime.IFileType>> = {
-    ...DEFAULT_TYPES,
-    ...PAGE_CONFIG_TYPES
-  };
+  let TYPES: Partial<IRenderMime.IFileType>[] = [
+    ...Object.values(PAGE_CONFIG_TYPES),
+    ...Object.values(DEFAULT_TYPES)
+  ];
 
   /**
    * Set additional file types from user settings.
@@ -179,7 +179,11 @@ export namespace FILE {
         };
       }
     }
-    TYPES = { ...DEFAULT_TYPES, ...PAGE_CONFIG_TYPES, ...additional };
+    TYPES = [
+      ...Object.values(additional),
+      ...Object.values(PAGE_CONFIG_TYPES),
+      ...Object.values(DEFAULT_TYPES)
+    ];
   }
 
   /**
@@ -190,7 +194,7 @@ export namespace FILE {
     defaultType: string | null = null
   ): string {
     ext = ext.toLowerCase();
-    for (const fileType of Object.values(TYPES)) {
+    for (const fileType of TYPES) {
       for (const fileExt of fileType.extensions || []) {
         if (
           fileExt === ext &&
@@ -213,16 +217,10 @@ export namespace FILE {
     fileFormat: 'base64' | 'text' | 'json'
   ): boolean {
     ext = ext.toLowerCase();
-    for (const fileType of Object.values(TYPES)) {
-      if (fileType.fileFormat !== fileFormat) {
-        continue;
-      }
-      for (const fileExt of fileType.extensions || []) {
-        if (fileExt === ext) {
-          return true;
-        }
-      }
-    }
-    return false;
+    // the first file type that knows the extension decides
+    const fileType = TYPES.find(
+      type => type.fileFormat && type.extensions?.includes(ext)
+    );
+    return fileType?.fileFormat === fileFormat;
   }
 }

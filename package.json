@@ -107,7 +107,7 @@
         "access": "public"
     },
     "jupyterlab": {
-        "extension": true,
+        "extension": "lib/plugin.js",
         "outputDir": "jupyterlab_browser_storage/labextension",
         "schemaDir": "schema"
     },
