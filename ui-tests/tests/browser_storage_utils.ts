@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 
 import { expect, type IJupyterLabPageFixture } from '@jupyterlab/galata';
 import type { Contents } from '@jupyterlab/services';
-import type { Locator } from '@playwright/test';
+import type { Download, Locator } from '@playwright/test';
 
 export type UploadFile = Readonly<{
   base64: string;
@@ -40,7 +40,7 @@ function browserStorageTab(page: IJupyterLabPageFixture): Locator {
   return page.getByRole('tab', { name: 'Browser Storage' });
 }
 
-function browserStorageItemLocator(
+export function browserStorageItemLocator(
   page: IJupyterLabPageFixture,
   name: string
 ): Locator {
@@ -279,4 +279,181 @@ export async function openAndGetNotebookCellSource(
 
   await page.waitForSelector('.jp-NotebookPanel');
   return page.notebook.getCellTextInput(cellIndex);
+}
+
+function menuItem(page: IJupyterLabPageFixture, label: string): Locator {
+  return page.locator('.lm-Menu').getByText(label, { exact: true });
+}
+
+async function enterBrowserStorageItemName(
+  page: IJupyterLabPageFixture,
+  name: string
+): Promise<void> {
+  const editor = browserStorageRoot(page).locator('.jp-DirListing-editor');
+  await editor.fill(name);
+  await editor.press('Enter');
+  await expect(browserStorageItemLocator(page, name)).toBeVisible();
+}
+
+export function browserStorageItemNames(page: IJupyterLabPageFixture): Locator {
+  return browserStorageRoot(page).locator('.jp-DirListing-itemText');
+}
+
+export function browserStorageBreadcrumbs(
+  page: IJupyterLabPageFixture
+): Locator {
+  return browserStorageRoot(page).locator('.jp-FileBrowser-crumbs');
+}
+
+/**
+ * Create a file or a folder in the current directory with the context menu.
+ */
+export async function createBrowserStorageItem(
+  page: IJupyterLabPageFixture,
+  type: 'File' | 'Folder',
+  name: string
+): Promise<void> {
+  await browserStorageRoot(page)
+    .locator('.jp-DirListing-content')
+    .click({ button: 'right' });
+  await menuItem(page, `New ${type}`).click();
+  await enterBrowserStorageItemName(page, name);
+}
+
+export async function renameBrowserStorageItem(
+  page: IJupyterLabPageFixture,
+  name: string,
+  newName: string
+): Promise<void> {
+  await browserStorageItemLocator(page, name).click({ button: 'right' });
+  await menuItem(page, 'Rename').click();
+  await enterBrowserStorageItemName(page, newName);
+}
+
+export async function openBrowserStorageItemWith(
+  page: IJupyterLabPageFixture,
+  name: string,
+  factory: string
+): Promise<void> {
+  await browserStorageItemLocator(page, name).click({ button: 'right' });
+  await menuItem(page, 'Open With').click();
+  await menuItem(page, factory).click();
+}
+
+export async function downloadBrowserStorageItem(
+  page: IJupyterLabPageFixture,
+  name: string
+): Promise<Download> {
+  await browserStorageItemLocator(page, name).click({ button: 'right' });
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    menuItem(page, 'Download').click()
+  ]);
+  return download;
+}
+
+export async function enterBrowserStorageFolder(
+  page: IJupyterLabPageFixture,
+  name: string
+): Promise<void> {
+  await browserStorageItemLocator(page, name).dblclick();
+  await expect(browserStorageBreadcrumbs(page)).toHaveText(
+    new RegExp(`/${escapeRegExp(name)}/$`)
+  );
+}
+
+export async function goToBrowserStorageRoot(
+  page: IJupyterLabPageFixture
+): Promise<void> {
+  await browserStorageRoot(page).locator('.jp-BreadCrumbs-home').click();
+  await expect(browserStorageBreadcrumbs(page)).toHaveText('/');
+}
+
+/**
+ * Submit a path, with its drive name, to "File > Open from Path…".
+ */
+export async function openFromPath(
+  page: IJupyterLabPageFixture,
+  path: string
+): Promise<void> {
+  await page.menu.clickMenuItem('File>Open from Path…');
+  const dialog = page.locator('.jp-Dialog');
+  await dialog.getByLabel('Path').fill(path);
+  await dialog.getByRole('button', { name: 'Open' }).click();
+}
+
+export function documentTab(
+  page: IJupyterLabPageFixture,
+  name: string
+): Locator {
+  return page.getByRole('main').getByRole('tab', { name, exact: true });
+}
+
+export function documentEditor(
+  page: IJupyterLabPageFixture,
+  name: string
+): Locator {
+  return page
+    .getByRole('main')
+    .getByRole('tabpanel', { name, exact: true })
+    .getByRole('textbox');
+}
+
+export async function typeAndSaveDocument(
+  page: IJupyterLabPageFixture,
+  name: string,
+  text: string
+): Promise<void> {
+  const tab = documentTab(page, name);
+  await documentEditor(page, name).click();
+  await page.keyboard.type(text);
+  await expect(tab).toHaveClass(/jp-mod-dirty/);
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(tab).not.toHaveClass(/jp-mod-dirty/);
+}
+
+export async function closeDocument(
+  page: IJupyterLabPageFixture,
+  name: string
+): Promise<void> {
+  const tab = documentTab(page, name);
+  await tab.locator('.lm-TabBar-tabCloseIcon').click();
+  await expect(tab).toHaveCount(0);
+}
+
+/**
+ * Delete the file of an open text document with the context menu of its tab.
+ */
+export async function deleteDocument(
+  page: IJupyterLabPageFixture,
+  name: string
+): Promise<void> {
+  const tab = documentTab(page, name);
+  await tab.click({ button: 'right' });
+  await menuItem(page, 'Delete Text').click();
+  await page
+    .locator('.jp-Dialog')
+    .getByRole('button', { name: 'Delete' })
+    .click();
+  await expect(tab).toHaveCount(0);
+}
+
+/**
+ * Revert the current document with "File > Revert Text to Checkpoint…".
+ *
+ * JupyterLab lists the checkpoints of the file from the newest (index 0) to
+ * the oldest.
+ */
+export async function revertToCheckpoint(
+  page: IJupyterLabPageFixture,
+  index: number
+): Promise<void> {
+  const dialog = page.locator('.jp-Dialog');
+  await page.menu.clickMenuItem('File>Revert Text to Checkpoint…');
+  await expect(dialog.locator('.jp-Dialog-header')).toHaveText(
+    'Choose a checkpoint'
+  );
+  await dialog.getByRole('combobox').selectOption({ index });
+  await dialog.getByRole('button', { name: 'Ok' }).click();
+  await dialog.getByRole('button', { name: 'Revert' }).click();
 }
