@@ -2,6 +2,25 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## 0.2.1
+
+([Full Changelog](https://github.com/jupyterlab-contrib/jupyterlab-browser-storage/compare/v0.2.0...da54da2e762ee7a989e70452330efb19a28caff2))
+
+### Maintenance and upkeep improvements
+
+- Add the CSS MIME type [#65](https://github.com/jupyterlab-contrib/jupyterlab-browser-storage/pull/65) ([@jtpio](https://github.com/jtpio))
+
+### Contributors to this release
+
+The following people contributed discussions, new ideas, code and documentation contributions, and review.
+See [our definition of contributors](https://github-activity.readthedocs.io/en/latest/use/#how-does-this-tool-define-contributions-in-the-reports).
+
+([GitHub contributors page for this release](https://github.com/jupyterlab-contrib/jupyterlab-browser-storage/graphs/contributors?from=2026-12-09&to=2026-12-28&type=c))
+
+@jtpio ([activity](https://github.com/search?q=repo%3Ajupyterlab-contrib%2Fjupyterlab-browser-storage+involves%3Ajtpio+updated%3A2026-12-09..2026-12-28&type=Issues))
+
+<!-- <END NEW CHANGELOG ENTRY> -->
+
 ## 0.2.0
 
 ([Full Changelog](https://github.com/jupyterlab-contrib/jupyterlab-browser-storage/compare/v0.1.1...a1fef3a4d5f2adddeac719e1fc1371ad0de50909))
@@ -49,8 +68,6 @@ See [our definition of contributors](https://github-activity.readthedocs.io/en/l
 ([GitHub contributors page for this release](https://github.com/jupyterlab-contrib/jupyterlab-browser-storage/graphs/contributors?from=2026-02-28&to=2026-12-09&type=c))
 
 @jtpio ([activity](https://github.com/search?q=repo%3Ajupyterlab-contrib%2Fjupyterlab-browser-storage+involves%3Ajtpio+updated%3A2026-02-28..2026-12-09&type=Issues))
-
-<!-- <END NEW CHANGELOG ENTRY> -->
 
 ## 0.1.1
 
